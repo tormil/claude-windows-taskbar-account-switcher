@@ -10,7 +10,9 @@ The account with the check mark is the one Claude is signed in to now. Click any
 
 ## Why I made this
 
-I liked [claude-account-switcher](https://github.com/Symbioose/claude-account-switcher) by Symbioose, which switches Claude Code and Codex accounts from the macOS menu bar. I wanted something similar on Windows, but it only runs on macOS, so I made this one. It switches the Claude desktop app, including its Code tab, from the Windows system tray.
+I liked [claude-account-switcher](https://github.com/Symbioose/claude-account-switcher) by Symbioose, which switches Claude Code and Codex accounts from the macOS menu bar. I wanted something similar on Windows, but it only runs on macOS. The Windows options I found, such as [claude-swap](https://github.com/realiti4/claude-swap) and [CCS](https://github.com/kaitranntt/ccs), work from the command line, and none of them had a simple menu you can click. That makes them hard to use if, like me, you don't remember terminal commands well.
+
+So I made this one. It switches the Claude desktop app, including its Code tab, from the Windows system tray, and you never have to open a terminal.
 
 ## Where the icon is
 
