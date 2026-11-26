@@ -8,6 +8,10 @@ It's useful when you have a personal and a work Claude account, several Claude P
 
 The account with the check mark is the one Claude is signed in to now. Click any other account to switch to it.
 
+## Why I made this
+
+I liked [claude-account-switcher](https://github.com/Symbioose/claude-account-switcher) by Symbioose, which switches Claude Code and Codex accounts from the macOS menu bar. I wanted something similar on Windows, but it only runs on macOS, so I made this one. It switches the Claude desktop app, including its Code tab, from the Windows system tray.
+
 ## Where the icon is
 
 Windows calls the area at the right end of the taskbar, next to the clock, the notification area. Most people call it the system tray. The switcher's icon is Claude's logo with a small dark badge with two arrows, so you can tell it apart from Claude's own tray icon.
