@@ -1,0 +1,7 @@
+# Saved sign-ins and logs must never be committed.
+accounts.json
+accounts/
+backups/
+*.log
+*.log.old
+*.switcher-tmp
