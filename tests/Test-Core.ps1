@@ -85,6 +85,57 @@ try {
 
     $missing = $false; try { Restore-AuthSnapshot $data (Join-Path $root 'nope') } catch { $missing = $true }
     Check 'restoring a missing account fails safely' ($missing -and (Live).tok -eq 'TOKV2-A-refreshed')
+
+    # ---------- ChatGPT ----------
+    $codex = Join-Path $root 'codex'
+    New-Item -ItemType Directory $codex -Force | Out-Null
+    function New-FakeJwt($claims) {
+        $p = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(((New-JsonSerializer).Serialize($claims)))).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+        "eyJhbGciOiJub25lIn0.$p.sig"
+    }
+    function Set-GptLive($email, $plan, $acct, $refresh) {
+        $jwt = New-FakeJwt @{ email = $email; 'https://api.openai.com/auth' = @{ chatgpt_plan_type = $plan; chatgpt_user_id = "user-$email"; chatgpt_account_id = $acct } }
+        Write-JsonFile "$codex\auth.json" @{ auth_mode = 'chatgpt'; OPENAI_API_KEY = $null; tokens = @{ id_token = $jwt; access_token = 'at'; refresh_token = $refresh; account_id = $acct }; last_refresh = 'now' }
+    }
+    function GptRefresh { (Read-JsonFile "$codex\auth.json")['tokens']['refresh_token'] }
+
+    Set-GptLive 'me@example.com' 'plus' 'acct-1' 'rt-me-1'
+    $who = Get-ChatGptIdentity "$codex\auth.json"
+    Check 'ChatGPT identity read from token' ($who.label -eq 'me@example.com (plus)')
+
+    $g1 = Save-ChatGptLive $codex $home_
+    Check 'ChatGPT save names the account by email and plan' ($g1.name -eq 'me@example.com (plus)' -and @(Get-ChatGptAccounts $home_).Count -eq 1)
+    Check 'ChatGPT active account detected' ((Get-ActiveChatGptAccount $codex $home_).id -eq $g1.id)
+
+    Clear-ChatGptAuth $codex
+    Check 'ChatGPT clear signs out' (-not (Test-Path "$codex\auth.json") -and -not (Get-ChatGptIdentity "$codex\auth.json"))
+
+    Set-GptLive 'work@example.com' 'team' 'acct-2' 'rt-work-1'
+    $g2 = Save-ChatGptLive $codex $home_
+    Check 'second ChatGPT account added' (@(Get-ChatGptAccounts $home_).Count -eq 2)
+
+    # Same email in a different workspace is a different account.
+    Set-GptLive 'me@example.com' 'team' 'acct-3' 'rt-me-team'
+    $g3 = Save-ChatGptLive $codex $home_
+    Check 'same email, other workspace saved separately' (@(Get-ChatGptAccounts $home_).Count -eq 3 -and $g3.id -ne $g1.id)
+
+    Restore-ChatGptAccount $codex $home_ $g1.id
+    Check 'ChatGPT restore brings back account 1' ((GptRefresh) -eq 'rt-me-1' -and (Get-ActiveChatGptAccount $codex $home_).id -eq $g1.id)
+
+    # The app rotates the refresh token; saving again must keep the new one, without a duplicate.
+    Set-GptLive 'me@example.com' 'plus' 'acct-1' 'rt-me-2'
+    [void](Save-ChatGptLive $codex $home_)
+    Restore-ChatGptAccount $codex $home_ $g2.id
+    Restore-ChatGptAccount $codex $home_ $g1.id
+    Check 'rotated ChatGPT token kept, no duplicate' ((GptRefresh) -eq 'rt-me-2' -and @(Get-ChatGptAccounts $home_).Count -eq 3)
+
+    Save-ChatGptBackup $codex $home_
+    Check 'ChatGPT backup written' (@(Get-ChildItem "$home_\backups\chatgpt" -File).Count -eq 1)
+
+    $missing = $false; try { Restore-ChatGptAccount $codex $home_ 'nope' } catch { $missing = $true }
+    Check 'restoring a missing ChatGPT account fails safely' ($missing -and (GptRefresh) -eq 'rt-me-2')
+
+    Check 'Claude data untouched by ChatGPT steps' ((Live).tok -eq 'TOKV2-A-refreshed')
 } finally {
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 }

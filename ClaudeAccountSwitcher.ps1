@@ -1,5 +1,5 @@
 # Claude Account Switcher for Windows
-# A system tray icon that switches the Claude desktop app between accounts.
+# A system tray icon that switches the Claude and ChatGPT desktop apps between accounts.
 # https://github.com/tormil/claude-windows-taskbar-account-switcher
 #
 # Right-click (or left-click) the icon in the taskbar's system tray, next to the clock.
@@ -11,7 +11,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing, Microsoft.VisualBas
 . (Join-Path $PSScriptRoot 'ClaudeAccountSwitcher.Core.ps1')
 
 $AppName    = 'Claude Account Switcher'
-$AppVersion = '1.0.0'
+$AppVersion = '1.1.0'
 $RepoUrl    = 'https://github.com/tormil/claude-windows-taskbar-account-switcher'
 
 # Where Claude keeps its data, and where the switcher keeps saved accounts.
@@ -19,6 +19,8 @@ $RepoUrl    = 'https://github.com/tormil/claude-windows-taskbar-account-switcher
 $DataDir  = if ($env:CLAUDE_SWITCHER_DATA) { $env:CLAUDE_SWITCHER_DATA } else { Join-Path $env:APPDATA 'Claude' }
 $AppHome  = if ($env:CLAUDE_SWITCHER_HOME) { $env:CLAUDE_SWITCHER_HOME } else { Join-Path $env:LOCALAPPDATA 'ClaudeAccountSwitcher' }
 New-Item -ItemType Directory -Path $AppHome -Force | Out-Null
+# Where the ChatGPT app keeps its sign-in (honours CODEX_HOME, like the app does).
+$CodexHome = Get-CodexHome
 $LogFile  = Join-Path $AppHome 'switcher.log'
 $Startup  = Join-Path ([Environment]::GetFolderPath('Startup')) "$AppName.lnk"
 $Launcher = Join-Path $PSScriptRoot 'Start-ClaudeAccountSwitcher.vbs'
@@ -109,7 +111,7 @@ function Invoke-Switch($target) {
 }
 
 function Invoke-AddAccount {
-    $msg = "Add another account:`n`n1. Claude closes, and the account signed in now is saved.`n2. Claude reopens on the sign-in screen.`n3. Sign in with the other account.`n`nDon't use Log out inside Claude. It can make the saved login stop working. Continue?"
+    $msg = "Add another Claude account:`n`n1. Claude closes, and the account signed in now is saved.`n2. Claude reopens on the sign-in screen.`n3. Sign in with the other account.`n`nDon't use Log out inside Claude. It can make the saved login stop working. Continue?"
     if (-not (Confirm-Box $msg)) { return }
     try {
         Assert-ClaudeInstalled
@@ -169,18 +171,82 @@ function Set-StartWithWindows([bool]$on) {
     } elseif (Test-Path -LiteralPath $Startup) { Remove-Item -LiteralPath $Startup -Force }
 }
 
+# ---------- ChatGPT ----------
+
+function Invoke-ChatGptSwitch($target) {
+    if (-not (Confirm-Box "Switch ChatGPT to '$($target.name)'?`n`nChatGPT will close and reopen. Anything running in it, such as a reply or a Codex task, will stop.")) { return }
+    try {
+        Stop-ChatGptDesktop
+        Save-ChatGptBackup $CodexHome $AppHome
+        [void](Save-ChatGptLive $CodexHome $AppHome)
+        Restore-ChatGptAccount $CodexHome $AppHome $target.id
+        Write-Log "ChatGPT: switched to $($target.name)"
+        Start-ChatGptDesktop
+        Update-Tooltip
+    } catch { Show-Error "Switching ChatGPT failed: $($_.Exception.Message)"; try { Start-ChatGptDesktop } catch {} }
+}
+
+function Invoke-ChatGptAdd {
+    $msg = "Add another ChatGPT account:`n`n1. ChatGPT closes, and the account signed in now is saved.`n2. ChatGPT reopens on the sign-in screen.`n3. Sign in with the other account.`n`nDon't use Log out inside ChatGPT. It can make the saved login stop working. Continue?"
+    if (-not (Confirm-Box $msg)) { return }
+    try {
+        Stop-ChatGptDesktop
+        Save-ChatGptBackup $CodexHome $AppHome
+        [void](Save-ChatGptLive $CodexHome $AppHome)
+        Clear-ChatGptAuth $CodexHome
+        Write-Log 'ChatGPT: cleared sign-in for adding an account'
+        Start-ChatGptDesktop
+        Notify 'Sign in to ChatGPT with the other account. The switcher saves it the next time you open this menu or switch.'
+        Update-Tooltip
+    } catch { Show-Error "Adding a ChatGPT account failed: $($_.Exception.Message)"; try { Start-ChatGptDesktop } catch {} }
+}
+
+function Invoke-ChatGptRename($acct) {
+    $name = Ask-Name "New name for '$($acct.name)':" $acct.name
+    if (-not $name) { return }
+    $all = @(Get-ChatGptAccounts $AppHome)
+    ($all | Where-Object { $_.id -eq $acct.id }).name = $name
+    Set-ChatGptAccounts $AppHome $all
+    Update-Tooltip
+}
+
+function Invoke-ChatGptRemove($acct) {
+    if (-not (Confirm-Box "Remove the saved ChatGPT login for '$($acct.name)'?`n`nThis deletes only the switcher's copy. If it's the account signed in now, ChatGPT stays signed in, and the switcher saves it again the next time you open the menu.")) { return }
+    Set-ChatGptAccounts $AppHome @(Get-ChatGptAccounts $AppHome | Where-Object { $_.id -ne $acct.id })
+    $dir = Split-Path (Get-ChatGptSnapFile $AppHome $acct.id) -Parent
+    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    Write-Log "ChatGPT: removed $($acct.name)"
+    Update-Tooltip
+}
+
+# ---------- menu ----------
+
 function Update-Tooltip {
     $a = Get-ActiveAccount
-    $t = if ($a) { "Claude: $($a.name)" } elseif (Test-LiveSignedIn $DataDir) { 'Claude: current account not saved yet' } else { 'Claude: signed out' }
+    $t = if ($a) { "Claude: $($a.name)" } elseif (Test-LiveSignedIn $DataDir) { 'Claude: not saved yet' } else { 'Claude: signed out' }
+    if ($script:HasChatGpt) {
+        $c = Get-ActiveChatGptAccount $CodexHome $AppHome
+        $t += "`nChatGPT: " + $(if ($c) { $c.name } else { 'not saved yet' })
+    }
     if ($t.Length -gt 63) { $t = $t.Substring(0, 63) }
     $tray.Text = $t
 }
 
+function Add-Header([string]$text, $image) {
+    # A label (not a disabled item) so the app icon stays in color and it can't be clicked.
+    $h = New-Object System.Windows.Forms.ToolStripLabel($text)
+    $h.Font = New-Object System.Drawing.Font($menu.Font, [System.Drawing.FontStyle]::Bold)
+    $h.Margin = New-Object System.Windows.Forms.Padding(0, 3, 0, 2)
+    if ($image) { $h.Image = $image; $h.ImageAlign = 'MiddleLeft'; $h.TextAlign = 'MiddleLeft' }
+    [void]$menu.Items.Add($h)
+}
+
 function Build-Menu {
     $menu.Items.Clear()
-    $title = $menu.Items.Add('Claude accounts'); $title.Enabled = $false
-    $title.Font = New-Object System.Drawing.Font($title.Font, [System.Drawing.FontStyle]::Bold)
+    $script:HasChatGpt = Test-ChatGptDesktopInstalled
 
+    # Claude section
+    Add-Header 'Claude' $script:ClaudeImage
     $accounts = @(Get-Accounts $AppHome)
     $active = Get-ActiveAccount
     foreach ($a in $accounts) {
@@ -196,22 +262,53 @@ function Build-Menu {
     if ($accounts.Count -eq 0 -and -not (Test-LiveSignedIn $DataDir)) {
         $none = $menu.Items.Add('No accounts yet. Sign in to Claude first.'); $none.Enabled = $false
     }
+    $add = $menu.Items.Add('Add another Claude account...'); $add.add_Click({ Invoke-AddAccount })
 
-    [void]$menu.Items.Add('-')
-    $add = $menu.Items.Add('Add another account...'); $add.add_Click({ Invoke-AddAccount })
+    # ChatGPT section
+    $gptAccounts = @()
+    if ($script:HasChatGpt) {
+        # Keep the signed-in account's saved copy fresh (ChatGPT refreshes its tokens while running).
+        $gptActive = Get-ActiveChatGptAccount $CodexHome $AppHome
+        if ($gptActive) { try { [void](Save-ChatGptLive $CodexHome $AppHome) } catch { Write-Log "ChatGPT refresh: $($_.Exception.Message)" } }
 
-    if ($accounts.Count -gt 0) {
+        [void]$menu.Items.Add('-')
+        Add-Header 'ChatGPT' $script:ChatGptImage
+        $gptAccounts = @(Get-ChatGptAccounts $AppHome)
+        foreach ($a in $gptAccounts) {
+            $item = $menu.Items.Add($a.name)
+            $item.Tag = $a
+            if ($gptActive -and $gptActive.id -eq $a.id) { $item.Checked = $true; $item.ToolTipText = 'Signed in now' }
+            else { $item.add_Click({ param($s, $e) Invoke-ChatGptSwitch $s.Tag }) }
+        }
+        $who = Get-ChatGptIdentity (Join-Path $CodexHome 'auth.json')
+        if ($who -and -not $gptActive) {
+            $save = $menu.Items.Add("Save $($who.label)"); $save.ToolTipText = 'Saves the account ChatGPT is signed in to now. ChatGPT keeps running.'
+            $save.add_Click({ try { $n = Save-ChatGptLive $CodexHome $AppHome; Write-Log "ChatGPT: saved $($n.name)"; Notify "Saved $($n.name)"; Update-Tooltip } catch { Show-Error $_.Exception.Message } })
+        }
+        if (-not $who -and $gptAccounts.Count -eq 0) {
+            $none = $menu.Items.Add('No accounts yet. Sign in to ChatGPT first.'); $none.Enabled = $false
+        }
+        $add = $menu.Items.Add('Add another ChatGPT account...'); $add.add_Click({ Invoke-ChatGptAdd })
+    }
+
+    if ($accounts.Count -gt 0 -or $gptAccounts.Count -gt 0) {
+        [void]$menu.Items.Add('-')
         $ren = New-Object System.Windows.Forms.ToolStripMenuItem('Rename')
         $rem = New-Object System.Windows.Forms.ToolStripMenuItem('Remove')
         foreach ($a in $accounts) {
-            $r = $ren.DropDownItems.Add($a.name); $r.Tag = $a; $r.add_Click({ param($s, $e) Invoke-Rename $s.Tag })
-            $d = $rem.DropDownItems.Add($a.name); $d.Tag = $a; $d.add_Click({ param($s, $e) Invoke-Remove $s.Tag })
+            $r = $ren.DropDownItems.Add("Claude: $($a.name)"); $r.Tag = $a; $r.add_Click({ param($s, $e) Invoke-Rename $s.Tag })
+            $d = $rem.DropDownItems.Add("Claude: $($a.name)"); $d.Tag = $a; $d.add_Click({ param($s, $e) Invoke-Remove $s.Tag })
+        }
+        foreach ($a in $gptAccounts) {
+            $r = $ren.DropDownItems.Add("ChatGPT: $($a.name)"); $r.Tag = $a; $r.add_Click({ param($s, $e) Invoke-ChatGptRename $s.Tag })
+            $d = $rem.DropDownItems.Add("ChatGPT: $($a.name)"); $d.Tag = $a; $d.add_Click({ param($s, $e) Invoke-ChatGptRemove $s.Tag })
         }
         [void]$menu.Items.Add($ren); [void]$menu.Items.Add($rem)
     }
 
     [void]$menu.Items.Add('-')
     $open = $menu.Items.Add('Open Claude'); $open.add_Click({ try { Start-ClaudeDesktop } catch { Show-Error $_.Exception.Message } })
+    if ($script:HasChatGpt) { $og = $menu.Items.Add('Open ChatGPT'); $og.add_Click({ try { Start-ChatGptDesktop } catch { Show-Error $_.Exception.Message } }) }
     $auto = New-Object System.Windows.Forms.ToolStripMenuItem('Start with Windows')
     $auto.Checked = (Test-Path -LiteralPath $Startup)
     $auto.add_Click({ param($s, $e) Set-StartWithWindows (-not $s.Checked) })
@@ -244,6 +341,14 @@ function New-TrayIcon {
     return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
 }
 
+function Get-SmallAppImage([string]$exe) {
+    if (-not $exe) { return $null }
+    try { return (New-Object System.Drawing.Bitmap ([System.Drawing.Icon]::ExtractAssociatedIcon($exe).ToBitmap()), 16, 16) } catch { return $null }
+}
+$script:ClaudeImage  = Get-SmallAppImage (Get-ClaudeDesktopExe)
+$script:ChatGptImage = Get-SmallAppImage (Get-ChatGptDesktopExe)
+$script:HasChatGpt   = Test-ChatGptDesktopInstalled
+
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $menu.ShowItemToolTips = $true
 $menu.add_Opening({ try { Build-Menu } catch { Write-Log "menu: $($_.Exception.Message)" } })
@@ -262,7 +367,7 @@ $tray.add_MouseUp({ param($s, $e)
 Build-Menu
 Update-Tooltip
 Write-Log "Started v$AppVersion"
-if (-not (Test-ClaudeDesktopInstalled $DataDir)) { Notify "Claude desktop app data not found. Install Claude and sign in, then use this icon." }
+if (-not (Test-ClaudeDesktopInstalled $DataDir) -and -not $script:HasChatGpt) { Notify "Neither the Claude nor the ChatGPT desktop app was found. Install one and sign in, then use this icon." }
 
 [System.Windows.Forms.Application]::Run()
 $tray.Dispose()

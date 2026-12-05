@@ -1,18 +1,18 @@
-# Claude Account Switcher for Windows
+# Claude and ChatGPT account switcher for Windows
 
-Switch the Claude desktop app between multiple Claude accounts on Windows from an icon in the taskbar's system tray, next to the clock. Pick an account from the menu, and Claude closes and reopens signed in as that account. You don't need to log out, open a browser or type a password.
+Switch the Claude desktop app and the ChatGPT desktop app between multiple accounts on Windows from one icon in the taskbar's system tray, next to the clock. Pick an account from the menu, and the app closes and reopens signed in as that account. You don't need to log out, open a browser or type a password.
 
-It's useful when you have a personal and a work Claude account, several Claude Pro or Max subscriptions, or a team account next to your own. The switch also covers the Code tab inside the desktop app, because the Code tab uses the app's own sign-in.
+It's useful when you have a personal and a work account, several Claude Pro, Max or ChatGPT Plus subscriptions, or a team account next to your own. For Claude, the switch also covers the Code tab inside the desktop app. For ChatGPT, it covers the Codex features of the ChatGPT app.
 
-![The Claude Account Switcher menu open in the Windows system tray, with Work, Personal and Side project accounts](docs/screenshot.png)
+![The switcher menu open in the Windows system tray, with Claude accounts Work and Personal and two ChatGPT accounts](docs/screenshot.png)
 
-The account with the check mark is the one Claude is signed in to now. Click any other account to switch to it.
+The menu has one section per app. A check mark shows the account each app is signed in to now. Click any other account to switch to it. The ChatGPT section appears only if the ChatGPT desktop app is installed.
 
 ## Why I made this
 
 I liked [claude-account-switcher](https://github.com/Symbioose/claude-account-switcher) by Symbioose, which switches Claude Code and Codex accounts from the macOS menu bar. I wanted something similar on Windows, but it only runs on macOS. The Windows options I found, such as [claude-swap](https://github.com/realiti4/claude-swap) and [CCS](https://github.com/kaitranntt/ccs), work from the command line, and none of them had a simple menu you can click. That makes them hard to use if, like me, you don't remember terminal commands well.
 
-So I made this one. It switches the Claude desktop app, including its Code tab, from the Windows system tray, and you never have to open a terminal.
+So I made this one. It switches the Claude desktop app, including its Code tab, from the Windows system tray, and you never have to open a terminal. Later I added the ChatGPT desktop app to the same menu, because I had the same problem there.
 
 ## Where the icon is
 
@@ -36,10 +36,10 @@ If Windows SmartScreen warns about `Install.cmd`, click **More info**, then **Ru
 
 ## How to use it
 
-### Add your first two accounts
+### Add your first two Claude accounts
 
 1. Sign in to the Claude desktop app with your first account, as usual.
-2. Right-click the tray icon and choose **Add another account...**
+2. Right-click the tray icon and choose **Add another Claude account...**
 3. Name the current account when asked, for example `work`. Claude closes, the switcher saves that sign-in, and Claude reopens on the sign-in screen.
 4. Sign in with your second account.
 
@@ -53,17 +53,27 @@ Switching restarts Claude, so it stops anything running inside it, such as a rep
 
 ### Don't use Log out inside Claude
 
-Claude's Log out button can end the session on Anthropic's side too, and then the saved copy of that account stops working. To add an account, use **Add another account...** instead. It signs Claude out on this computer only.
+Claude's Log out button can end the session on Anthropic's side too, and then the saved copy of that account stops working. To add an account, use **Add another Claude account...** instead. It signs Claude out on this computer only.
 
 If an account stops working anyway, sign in to it again in Claude and switch away. The switcher saves the fresh sign-in.
+
+### ChatGPT accounts
+
+The ChatGPT section works the same way, with two differences.
+
+The switcher names ChatGPT accounts for you, with the email and plan from the sign-in, for example `you@example.com (plus)`. You can still rename them.
+
+Saving a ChatGPT account doesn't restart ChatGPT. When you sign in with a new account, open the tray menu and click **Save** next to it. The switcher also refreshes the saved copy of the signed-in account each time you open the menu.
+
+To add a second ChatGPT account, choose **Add another ChatGPT account...** and sign in when ChatGPT reopens. As with Claude, avoid the Log out button inside ChatGPT.
 
 ### Other menu items
 
 - **Rename** and **Remove** change or delete saved accounts. Removing an account deletes only the switcher's copy.
-- **Open Claude** starts the desktop app.
+- **Open Claude** and **Open ChatGPT** start the desktop apps.
 - **Start with Windows** starts the switcher when you log in.
 - **About** opens this page.
-- **Quit switcher** closes the tray icon. Claude keeps running.
+- **Quit switcher** closes the tray icon. Claude and ChatGPT keep running.
 
 ## How it works
 
@@ -79,20 +89,26 @@ Claude can refresh its sign-in tokens while you use it. The switcher saves the c
 
 The switcher leaves everything else in the Claude folder alone, including your settings, Code sessions, extensions and the Claude Code CLI.
 
+The ChatGPT desktop app keeps its whole sign-in in one file, `%USERPROFILE%\.codex\auth.json`, or in the folder that the `CODEX_HOME` environment variable names. To switch, the switcher closes ChatGPT and the helper programs it started, saves the current `auth.json`, puts the chosen account's copy in its place and starts ChatGPT again. It reads the email and plan from the sign-in token on your computer. It doesn't send the token anywhere.
+
+The Codex CLI uses the same `auth.json`, so switching ChatGPT also switches the account the Codex CLI uses. If you run the Codex CLI in a terminal, close it before you switch, or it may write its own sign-in back over the new one.
+
 ## Privacy and safety
 
 - The switcher doesn't connect to the internet. The only exception is **About**, which opens this page in your browser.
 - Saved accounts stay on your computer, in `%LOCALAPPDATA%\ClaudeAccountSwitcher`, inside your Windows user profile. The switcher copies Claude's files as they are and doesn't read or decrypt the tokens in them.
-- Before every switch it keeps a backup of the current sign-in. The last five backups are in `%LOCALAPPDATA%\ClaudeAccountSwitcher\backups`.
-- It closes only the Claude desktop app. It never touches the Claude Code CLI or other programs.
+- Before every switch it keeps a backup of the current sign-in. The last five backups per app are in `%LOCALAPPDATA%\ClaudeAccountSwitcher\backups`.
+- It closes only the app you're switching: the Claude desktop app, or the ChatGPT desktop app with the helper programs it started from its own folder. It never closes the Claude Code CLI, a Codex CLI you installed yourself, or other programs.
 - Anyone who can read files in your Windows user profile could copy the saved sign-ins. That's the same exposure Claude's own sign-in files have.
 
 ## Requirements
 
 - Windows 10 or Windows 11
-- The Claude desktop app from [claude.ai/download](https://claude.ai/download) or the Microsoft Store
+- The Claude desktop app from [claude.ai/download](https://claude.ai/download) or the Microsoft Store, the ChatGPT desktop app from the Microsoft Store, or both
 
-It has been tested on Windows 10 with the Microsoft Store version of Claude. The classic installer version keeps its data in the same folder and should work too, but it hasn't been tested yet. If you try it, please open an issue with the result.
+Claude switching has been tested on Windows 10 with the Microsoft Store version of Claude. The classic installer version keeps its data in the same folder and should work too, but it hasn't been tested yet.
+
+ChatGPT support is new in version 1.1.0. It has been tested against test data and with the ChatGPT app installed, but not yet with many real accounts. If either app gives you trouble, please open an issue with the result.
 
 ## Uninstall
 
@@ -104,9 +120,9 @@ Double-click `Uninstall.cmd` in the folder you extracted. It stops the switcher 
 
 Click the ^ arrow next to the clock. If it isn't there either, start it again from the Start menu by searching for **Claude Account Switcher**.
 
-### Claude opens on the sign-in screen after a switch
+### Claude or ChatGPT opens on the sign-in screen after a switch
 
-That account's saved sign-in has expired or was logged out. Sign in to it again in Claude, then switch to another account. The switcher saves the fresh sign-in on the way out.
+That account's saved sign-in has expired or was logged out. Sign in to it again in the app, then switch to another account. The switcher saves the fresh sign-in on the way out.
 
 ### Something else went wrong
 
@@ -114,17 +130,23 @@ The switcher writes a log to `%LOCALAPPDATA%\ClaudeAccountSwitcher\switcher.log`
 
 ## FAQ
 
-### Can I use two Claude accounts on one Windows PC?
+### Can I use two Claude or ChatGPT accounts on one Windows PC?
 
-Yes. The Claude desktop app signs in to one account at a time, and this switcher swaps between saved accounts in a few seconds.
+Yes. Each desktop app signs in to one account at a time, and this switcher swaps between saved accounts in a few seconds.
 
 ### Can both accounts be open at the same time?
 
-No. The desktop app runs as one window with one sign-in. To use a second account at the same time, open it in a browser at claude.ai.
+No. Each desktop app runs with one sign-in. To use a second account at the same time, open it in a browser at claude.ai or chatgpt.com.
 
-### Does this work for the Claude Code CLI?
+### Can Claude and ChatGPT use different accounts at the same time?
 
-No. This switcher is for the desktop app, including its Code tab. For the command-line `claude` tool, look at [claude-swap](https://github.com/realiti4/claude-swap).
+Yes. The two sections are independent. Switching Claude never changes ChatGPT's account, and the other way round.
+
+### Does this work for the Claude Code CLI or the Codex CLI?
+
+Not for the Claude Code CLI. This switcher is for the Claude desktop app, including its Code tab. For the command-line `claude` tool, look at [claude-swap](https://github.com/realiti4/claude-swap).
+
+The Codex CLI shares its sign-in file with the ChatGPT desktop app, so switching ChatGPT switches the Codex CLI too.
 
 ### Is there a version for Mac?
 
@@ -132,11 +154,11 @@ This one is Windows only. On macOS, [claude-account-switcher](https://github.com
 
 ### Will a Claude update break it?
 
-It might. The switcher depends on where the desktop app stores its sign-in, and Anthropic can change that in any update. If a switch fails after an update, please open an issue.
+It might. The switcher depends on where each desktop app stores its sign-in, and Anthropic or OpenAI can change that in any update. If a switch fails after an update, please open an issue.
 
-### Is this made by Anthropic?
+### Is this made by Anthropic or OpenAI?
 
-No. This is an unofficial community tool. Anthropic hasn't reviewed or endorsed it. Claude is a trademark of Anthropic.
+No. This is an unofficial community tool. Neither Anthropic nor OpenAI has reviewed or endorsed it. Claude is a trademark of Anthropic. ChatGPT and Codex are trademarks of OpenAI.
 
 ## For developers
 
@@ -152,7 +174,7 @@ Run the tests with:
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-Core.ps1
 ```
 
-The tests use a fake Claude folder in your temp directory and never touch your real Claude data. To run the tray icon against test data, set `CLAUDE_SWITCHER_DATA` to a fake Claude folder and `CLAUDE_SWITCHER_HOME` to a scratch folder before starting `ClaudeAccountSwitcher.ps1`.
+The tests use fake Claude and ChatGPT folders in your temp directory and never touch your real data. To run the tray icon against test data, set `CLAUDE_SWITCHER_DATA` to a fake Claude folder, `CODEX_HOME` to a fake ChatGPT folder and `CLAUDE_SWITCHER_HOME` to a scratch folder before starting `ClaudeAccountSwitcher.ps1`.
 
 Pull requests are welcome. Please run the tests first.
 

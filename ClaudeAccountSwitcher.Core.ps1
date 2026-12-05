@@ -191,3 +191,145 @@ function Start-ClaudeDesktop {
     if (Test-Path -LiteralPath $classic) { Start-Process $classic; return }
     throw 'Could not find the Claude desktop app to start it.'
 }
+
+# =====================================================================
+# ChatGPT desktop app (OpenAI's ChatGPT / Codex app for Windows)
+# Its sign-in is one file: <CodexHome>\auth.json (default %USERPROFILE%\.codex).
+# =====================================================================
+
+function Get-CodexHome {
+    if ($env:CODEX_HOME) { return $env:CODEX_HOME }
+    return (Join-Path $env:USERPROFILE '.codex')
+}
+
+function ConvertFrom-JwtPayload([string]$Jwt) {
+    $parts = $Jwt.Split('.')
+    if ($parts.Count -lt 2) { return $null }
+    $b64 = $parts[1].Replace('-', '+').Replace('_', '/')
+    while ($b64.Length % 4) { $b64 += '=' }
+    $json = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+    return (New-JsonSerializer).DeserializeObject($json)
+}
+
+function Get-ChatGptIdentity([string]$AuthPath) {
+    # Reads who an auth.json belongs to, offline, from its id_token. Returns $null if there's no sign-in.
+    $auth = Read-JsonFile $AuthPath
+    if (-not $auth) { return $null }
+    $tokens = if ($auth.ContainsKey('tokens')) { $auth['tokens'] } else { $null }
+    if ($tokens -and $tokens['id_token']) {
+        $claims = ConvertFrom-JwtPayload ([string]$tokens['id_token'])
+        $oa = if ($claims -and $claims.ContainsKey('https://api.openai.com/auth')) { $claims['https://api.openai.com/auth'] } else { @{} }
+        $email = if ($claims) { [string]$claims['email'] } else { '' }
+        $acct = if ($tokens['account_id']) { [string]$tokens['account_id'] } else { [string]$oa['chatgpt_account_id'] }
+        $user = [string]$oa['chatgpt_user_id']
+        $plan = [string]$oa['chatgpt_plan_type']
+        if (-not $acct -and -not $email) { return $null }
+        $label = if ($email) { $email } else { 'ChatGPT account' }
+        if ($plan) { $label = "$label ($plan)" }
+        return [pscustomobject]@{ key = "$user|$acct|$email"; label = $label }
+    }
+    if ($auth['OPENAI_API_KEY']) {
+        $k = [string]$auth['OPENAI_API_KEY']
+        return [pscustomobject]@{ key = "apikey|" + $k.Substring([Math]::Max(0, $k.Length - 6)); label = 'API key ...' + $k.Substring([Math]::Max(0, $k.Length - 4)) }
+    }
+    return $null
+}
+
+function Get-ChatGptAccounts([string]$Home_) {
+    $list = Read-JsonFile (Join-Path $Home_ 'chatgpt-accounts.json')
+    $out = @()
+    if ($list) { foreach ($a in $list) { $out += [pscustomobject]@{ id = $a['id']; name = $a['name']; key = $a['key'] } } }
+    return $out
+}
+
+function Set-ChatGptAccounts([string]$Home_, $Accounts) {
+    $arr = New-Object System.Collections.ArrayList
+    foreach ($a in $Accounts) { [void]$arr.Add(@{ id = $a.id; name = $a.name; key = $a.key }) }
+    New-Item -ItemType Directory -Path $Home_ -Force | Out-Null
+    Write-JsonFile (Join-Path $Home_ 'chatgpt-accounts.json') $arr
+}
+
+function Get-ChatGptSnapFile([string]$Home_, [string]$Id) { Join-Path (Join-Path (Join-Path $Home_ 'chatgpt') $Id) 'auth.json' }
+
+function Get-ActiveChatGptAccount([string]$CodexHome, [string]$Home_) {
+    $who = Get-ChatGptIdentity (Join-Path $CodexHome 'auth.json')
+    if (-not $who) { return $null }
+    Get-ChatGptAccounts $Home_ | Where-Object { $_.key -eq $who.key } | Select-Object -First 1
+}
+
+function Save-ChatGptLive([string]$CodexHome, [string]$Home_) {
+    # Saves the signed-in ChatGPT account (adds it, or refreshes its saved copy). Safe while the app runs.
+    $live = Join-Path $CodexHome 'auth.json'
+    $who = Get-ChatGptIdentity $live
+    if (-not $who) { return $null }
+    $accounts = @(Get-ChatGptAccounts $Home_)
+    $acct = $accounts | Where-Object { $_.key -eq $who.key } | Select-Object -First 1
+    if (-not $acct) {
+        $acct = [pscustomobject]@{ id = [guid]::NewGuid().ToString('N').Substring(0, 12); name = $who.label; key = $who.key }
+        $accounts += $acct
+    }
+    $dst = Get-ChatGptSnapFile $Home_ $acct.id
+    New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force | Out-Null
+    Copy-Item -LiteralPath $live -Destination "$dst.new" -Force
+    Move-Item -LiteralPath "$dst.new" -Destination $dst -Force
+    Set-ChatGptAccounts $Home_ $accounts
+    return $acct
+}
+
+function Restore-ChatGptAccount([string]$CodexHome, [string]$Home_, [string]$Id) {
+    $src = Get-ChatGptSnapFile $Home_ $Id
+    if (-not (Test-Path -LiteralPath $src)) { throw "Saved ChatGPT sign-in is missing: $src" }
+    New-Item -ItemType Directory -Path $CodexHome -Force | Out-Null
+    $live = Join-Path $CodexHome 'auth.json'
+    Copy-Item -LiteralPath $src -Destination "$live.switcher-tmp" -Force
+    Move-Item -LiteralPath "$live.switcher-tmp" -Destination $live -Force
+}
+
+function Clear-ChatGptAuth([string]$CodexHome) {
+    $live = Join-Path $CodexHome 'auth.json'
+    if (Test-Path -LiteralPath $live) { Remove-Item -LiteralPath $live -Force }
+}
+
+function Save-ChatGptBackup([string]$CodexHome, [string]$Home_) {
+    $live = Join-Path $CodexHome 'auth.json'
+    if (-not (Test-Path -LiteralPath $live)) { return }
+    $root = Join-Path $Home_ 'backups\chatgpt'
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    Copy-Item -LiteralPath $live -Destination (Join-Path $root ("auth-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.json'))
+    Get-ChildItem -LiteralPath $root -File | Sort-Object Name -Descending | Select-Object -Skip 5 | Remove-Item -Force
+}
+
+function Get-ChatGptDesktopProcesses {
+    # The ChatGPT app and the helpers it starts from its own folders. A Codex CLI you installed yourself is left alone.
+    $helpers = Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\'
+    Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -and (
+            ($_.Path -like '*\WindowsApps\OpenAI.Codex_*' -or $_.Path -like '*\WindowsApps\OpenAI.ChatGPT*') -or
+            ($_.Path -like "$helpers*" -and $_.Name -like 'codex*'))
+    }
+}
+
+function Test-ChatGptDesktopInstalled {
+    return ([bool](Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue) -or [bool](Get-AppxPackage -Name 'OpenAI.ChatGPT*' -ErrorAction SilentlyContinue))
+}
+
+function Stop-ChatGptDesktop([int]$TimeoutSec = 20) {
+    foreach ($p in Get-ChatGptDesktopProcesses) { try { [void]$p.CloseMainWindow() } catch {} }
+    Start-Sleep -Milliseconds 1500
+    Get-ChatGptDesktopProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-ChatGptDesktopProcesses) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+    if (Get-ChatGptDesktopProcesses) { throw 'ChatGPT did not close. Close it and try again.' }
+}
+
+function Start-ChatGptDesktop {
+    $app = Get-StartApps | Where-Object { $_.AppID -like 'OpenAI.Codex_*!*' -or $_.AppID -like 'OpenAI.ChatGPT*!*' } | Select-Object -First 1
+    if ($app) { Start-Process "shell:AppsFolder\$($app.AppID)"; return }
+    throw 'Could not find the ChatGPT desktop app to start it.'
+}
+
+function Get-ChatGptDesktopExe {
+    $pkg = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($pkg) { $exe = Join-Path $pkg.InstallLocation 'app\ChatGPT.exe'; if (Test-Path -LiteralPath $exe) { return $exe } }
+    return $null
+}
