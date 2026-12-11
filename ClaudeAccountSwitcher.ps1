@@ -1,5 +1,5 @@
 # Claude Account Switcher for Windows
-# A system tray icon that switches the Claude, ChatGPT and Antigravity desktop apps between accounts.
+# A system tray icon that switches the Claude and ChatGPT desktop apps between accounts.
 # https://github.com/tormil/claude-windows-taskbar-account-switcher
 #
 # Right-click (or left-click) the icon in the taskbar's system tray, next to the clock.
@@ -11,7 +11,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing, Microsoft.VisualBas
 . (Join-Path $PSScriptRoot 'ClaudeAccountSwitcher.Core.ps1')
 
 $AppName    = 'Claude Account Switcher'
-$AppVersion = '1.2.1'
+$AppVersion = '1.3.0'
 $RepoUrl    = 'https://github.com/tormil/claude-windows-taskbar-account-switcher'
 
 # Where Claude keeps its data, and where the switcher keeps saved accounts.
@@ -219,57 +219,6 @@ function Invoke-ChatGptRemove($acct) {
     Update-Tooltip
 }
 
-# ---------- Antigravity ----------
-
-$script:AgStillOpen = "Antigravity is still open. It may be asking whether to save a file.`n`nAnswer that, close Antigravity yourself, then pick the account again. Nothing was changed."
-
-function Invoke-AntigravitySwitch($target) {
-    if (-not (Confirm-Box "Switch Antigravity to '$($target.name)'?`n`nAntigravity will close and reopen. Its windows close the normal way, so your open files come back. An agent task that is running will stop.")) { return }
-    try {
-        Notify "Switching Antigravity to $($target.name)..."
-        if (-not (Stop-Antigravity)) { Show-Error $script:AgStillOpen; return }
-        Save-AntigravityBackup $AppHome
-        [void](Save-AntigravityLive $AppHome)
-        Restore-AntigravityAccount $AppHome $target.id
-        Write-Log "Antigravity: switched to $($target.name)"
-        Start-Antigravity
-        Update-Tooltip
-    } catch { Show-Error "Switching Antigravity failed: $($_.Exception.Message)"; try { if (-not (Get-AntigravityProcesses)) { Start-Antigravity } } catch {} }
-}
-
-function Invoke-AntigravityAdd {
-    $msg = "Add another Antigravity account:`n`n1. Antigravity closes, and the account signed in now is saved.`n2. Antigravity reopens and asks you to sign in.`n3. Sign in with the other Google account.`n`nDon't use Sign out inside Antigravity. It can make the saved login stop working. Continue?"
-    if (-not (Confirm-Box $msg)) { return }
-    try {
-        if (-not (Stop-Antigravity)) { Show-Error $script:AgStillOpen; return }
-        Save-AntigravityBackup $AppHome
-        [void](Save-AntigravityLive $AppHome)
-        Clear-AntigravityAuth
-        Write-Log 'Antigravity: cleared sign-in for adding an account'
-        Start-Antigravity
-        Notify 'Sign in to Antigravity with the other account. The switcher saves it the next time you open this menu or switch.'
-        Update-Tooltip
-    } catch { Show-Error "Adding an Antigravity account failed: $($_.Exception.Message)"; try { if (-not (Get-AntigravityProcesses)) { Start-Antigravity } } catch {} }
-}
-
-function Invoke-AntigravityRename($acct) {
-    $name = Ask-Name "New name for '$($acct.name)':" $acct.name
-    if (-not $name) { return }
-    $all = @(Get-AntigravityAccounts $AppHome)
-    ($all | Where-Object { $_.id -eq $acct.id }).name = $name
-    Set-AntigravityAccounts $AppHome $all
-    Update-Tooltip
-}
-
-function Invoke-AntigravityRemove($acct) {
-    if (-not (Confirm-Box "Remove the saved Antigravity login for '$($acct.name)'?`n`nThis deletes only the switcher's copy. If it's the account signed in now, Antigravity stays signed in, and the switcher saves it again the next time you open the menu.")) { return }
-    Set-AntigravityAccounts $AppHome @(Get-AntigravityAccounts $AppHome | Where-Object { $_.id -ne $acct.id })
-    $dir = Split-Path (Get-AntigravitySnapFile $AppHome $acct.id) -Parent
-    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
-    Write-Log "Antigravity: removed $($acct.name)"
-    Update-Tooltip
-}
-
 # ---------- menu ----------
 
 function Update-Tooltip {
@@ -279,21 +228,8 @@ function Update-Tooltip {
         $c = Get-ActiveChatGptAccount $CodexHome $AppHome
         $t += "`nChatGPT: " + $(if ($c) { $c.name } else { 'not saved yet' })
     }
-    if ($script:HasAntigravity) {
-        $g = try { Get-ActiveAntigravityAccount $AppHome } catch { $null }
-        $t += "`nAntigravity: " + $(if ($g) { $g.name } else { 'not saved yet' })
-    }
-    # Windows allows 127 characters in a tray tooltip, but .NET's NotifyIcon.Text stops at 63.
-    # Set the private field directly so three lines fit; fall back to 63 if that ever fails.
-    if ($t.Length -gt 127) { $t = $t.Substring(0, 127) }
-    try {
-        $f = [Reflection.BindingFlags]'NonPublic,Instance'
-        $type = [System.Windows.Forms.NotifyIcon]
-        $type.GetField('text', $f).SetValue($tray, $t)
-        if ($type.GetField('added', $f).GetValue($tray)) { [void]$type.GetMethod('UpdateIcon', $f).Invoke($tray, @($true)) }
-    } catch {
-        $tray.Text = $(if ($t.Length -gt 63) { $t.Substring(0, 63) } else { $t })
-    }
+    if ($t.Length -gt 63) { $t = $t.Substring(0, 63) }
+    $tray.Text = $t
 }
 
 function Add-Header([string]$text, $image) {
@@ -308,7 +244,6 @@ function Add-Header([string]$text, $image) {
 function Build-Menu {
     $menu.Items.Clear()
     $script:HasChatGpt = Test-ChatGptDesktopInstalled
-    $script:HasAntigravity = Test-AntigravityInstalled
 
     # Claude section
     Add-Header 'Claude' $script:ClaudeImage
@@ -356,36 +291,7 @@ function Build-Menu {
         $add = $menu.Items.Add('Add another ChatGPT account...'); $add.add_Click({ Invoke-ChatGptAdd })
     }
 
-    # Antigravity section
-    $agAccounts = @()
-    if ($script:HasAntigravity) {
-        $agWho = $null; $agActive = $null
-        try {
-            $agWho = Get-AntigravityIdentity
-            $agActive = Get-ActiveAntigravityAccount $AppHome
-            if ($agActive) { [void](Save-AntigravityLive $AppHome) }
-        } catch { Write-Log "Antigravity refresh: $($_.Exception.Message)" }
-
-        [void]$menu.Items.Add('-')
-        Add-Header 'Antigravity' $script:AntigravityImage
-        $agAccounts = @(Get-AntigravityAccounts $AppHome)
-        foreach ($a in $agAccounts) {
-            $item = $menu.Items.Add($a.name)
-            $item.Tag = $a
-            if ($agActive -and $agActive.id -eq $a.id) { $item.Checked = $true; $item.ToolTipText = 'Signed in now' }
-            else { $item.add_Click({ param($s, $e) Invoke-AntigravitySwitch $s.Tag }) }
-        }
-        if ($agWho -and -not $agActive) {
-            $save = $menu.Items.Add("Save $($agWho.label)"); $save.ToolTipText = 'Saves the account Antigravity is signed in to now. Antigravity keeps running.'
-            $save.add_Click({ try { $n = Save-AntigravityLive $AppHome; Write-Log "Antigravity: saved $($n.name)"; Notify "Saved $($n.name)"; Update-Tooltip } catch { Show-Error $_.Exception.Message } })
-        }
-        if (-not $agWho -and $agAccounts.Count -eq 0) {
-            $none = $menu.Items.Add('No accounts yet. Sign in to Antigravity first.'); $none.Enabled = $false
-        }
-        $add = $menu.Items.Add('Add another Antigravity account...'); $add.add_Click({ Invoke-AntigravityAdd })
-    }
-
-    if ($accounts.Count -gt 0 -or $gptAccounts.Count -gt 0 -or $agAccounts.Count -gt 0) {
+    if ($accounts.Count -gt 0 -or $gptAccounts.Count -gt 0) {
         [void]$menu.Items.Add('-')
         $ren = New-Object System.Windows.Forms.ToolStripMenuItem('Rename')
         $rem = New-Object System.Windows.Forms.ToolStripMenuItem('Remove')
@@ -397,17 +303,12 @@ function Build-Menu {
             $r = $ren.DropDownItems.Add("ChatGPT: $($a.name)"); $r.Tag = $a; $r.add_Click({ param($s, $e) Invoke-ChatGptRename $s.Tag })
             $d = $rem.DropDownItems.Add("ChatGPT: $($a.name)"); $d.Tag = $a; $d.add_Click({ param($s, $e) Invoke-ChatGptRemove $s.Tag })
         }
-        foreach ($a in $agAccounts) {
-            $r = $ren.DropDownItems.Add("Antigravity: $($a.name)"); $r.Tag = $a; $r.add_Click({ param($s, $e) Invoke-AntigravityRename $s.Tag })
-            $d = $rem.DropDownItems.Add("Antigravity: $($a.name)"); $d.Tag = $a; $d.add_Click({ param($s, $e) Invoke-AntigravityRemove $s.Tag })
-        }
         [void]$menu.Items.Add($ren); [void]$menu.Items.Add($rem)
     }
 
     [void]$menu.Items.Add('-')
     $open = $menu.Items.Add('Open Claude'); $open.add_Click({ try { Start-ClaudeDesktop } catch { Show-Error $_.Exception.Message } })
     if ($script:HasChatGpt) { $og = $menu.Items.Add('Open ChatGPT'); $og.add_Click({ try { Start-ChatGptDesktop } catch { Show-Error $_.Exception.Message } }) }
-    if ($script:HasAntigravity) { $oa = $menu.Items.Add('Open Antigravity'); $oa.add_Click({ try { Start-Antigravity } catch { Show-Error $_.Exception.Message } }) }
     $auto = New-Object System.Windows.Forms.ToolStripMenuItem('Start with Windows')
     $auto.Checked = (Test-Path -LiteralPath $Startup)
     $auto.add_Click({ param($s, $e) Set-StartWithWindows (-not $s.Checked) })
@@ -447,8 +348,6 @@ function Get-SmallAppImage([string]$exe) {
 $script:ClaudeImage  = Get-SmallAppImage (Get-ClaudeDesktopExe)
 $script:ChatGptImage = Get-SmallAppImage (Get-ChatGptDesktopExe)
 $script:HasChatGpt   = Test-ChatGptDesktopInstalled
-$script:AntigravityImage = Get-SmallAppImage (Get-AntigravityExe)
-$script:HasAntigravity   = Test-AntigravityInstalled
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $menu.ShowItemToolTips = $true
@@ -468,7 +367,7 @@ $tray.add_MouseUp({ param($s, $e)
 Build-Menu
 Update-Tooltip
 Write-Log "Started v$AppVersion"
-if (-not (Test-ClaudeDesktopInstalled $DataDir) -and -not $script:HasChatGpt -and -not $script:HasAntigravity) { Notify "None of the supported apps (Claude, ChatGPT, Antigravity) was found. Install one and sign in, then use this icon." }
+if (-not (Test-ClaudeDesktopInstalled $DataDir) -and -not $script:HasChatGpt) { Notify "Neither the Claude nor the ChatGPT desktop app was found. Install one and sign in, then use this icon." }
 
 [System.Windows.Forms.Application]::Run()
 $tray.Dispose()

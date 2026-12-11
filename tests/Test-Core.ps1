@@ -1,5 +1,5 @@
-# Tests for ClaudeAccountSwitcher.Core.ps1 against fake Claude, ChatGPT and Antigravity data folders.
-# Never reads or changes your real data.
+# Tests for ClaudeAccountSwitcher.Core.ps1 against a fake Claude data folder.
+# Never reads or changes your real Claude data.
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-Core.ps1
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\ClaudeAccountSwitcher.Core.ps1')
@@ -136,58 +136,7 @@ try {
     Check 'restoring a missing ChatGPT account fails safely' ($missing -and (GptRefresh) -eq 'rt-me-2')
 
     Check 'Claude data untouched by ChatGPT steps' ((Live).tok -eq 'TOKV2-A-refreshed')
-    # ---------- Antigravity ----------
-    # A throwaway Credential Manager entry, so the real "gemini:antigravity" is never touched.
-    $env:ANTIGRAVITY_CRED_TARGET = 'cas-test:' + [guid]::NewGuid().ToString('N')
-    function Set-AgLive($email, $refresh) {
-        $json = (New-JsonSerializer).Serialize(@{ token = @{ access_token = "ya29.fake-$refresh"; token_type = 'Bearer'; refresh_token = $refresh; expiry = 'later'; expires_in = 3599 }; auth_method = 'consumer'; id_token_email = $email; writer_id = 'test' })
-        [AgCred]::Write($env:ANTIGRAVITY_CRED_TARGET, 'antigravity', [Text.Encoding]::UTF8.GetBytes($json))
-    }
-    function AgRefresh {
-        $c = Read-AntigravityCred
-        if (-not $c) { return $null }
-        (New-JsonSerializer).DeserializeObject([Text.Encoding]::UTF8.GetString($c.secret))['token']['refresh_token']
-    }
-
-    Check 'Antigravity: nobody signed in without a credential' (-not (Get-AntigravityIdentity))
-
-    Set-AgLive 'me@example.com' 'rt-me-1'
-    Check 'Antigravity identity read from the credential' ((Get-AntigravityIdentity).label -eq 'me@example.com')
-
-    $a1 = Save-AntigravityLive $home_
-    Check 'Antigravity save names the account by email' ($a1.name -eq 'me@example.com' -and @(Get-AntigravityAccounts $home_).Count -eq 1)
-    Check 'Antigravity active account detected' ((Get-ActiveAntigravityAccount $home_).id -eq $a1.id)
-    $raw = [IO.File]::ReadAllBytes((Get-AntigravitySnapFile $home_ $a1.id))
-    Check 'Antigravity saved copy is encrypted' (-not ([Text.Encoding]::UTF8.GetString($raw)).Contains('rt-me-1'))
-
-    Clear-AntigravityAuth
-    Check 'Antigravity clear signs out' (-not (Read-AntigravityCred) -and -not (Get-AntigravityIdentity))
-    Clear-AntigravityAuth
-    Check 'Antigravity clear twice is harmless' (-not (Read-AntigravityCred))
-
-    Set-AgLive 'work@example.com' 'rt-work-1'
-    $a2 = Save-AntigravityLive $home_
-    Check 'second Antigravity account added' (@(Get-AntigravityAccounts $home_).Count -eq 2 -and $a2.id -ne $a1.id)
-
-    Restore-AntigravityAccount $home_ $a1.id
-    Check 'Antigravity restore brings back account 1' ((AgRefresh) -eq 'rt-me-1' -and (Get-ActiveAntigravityAccount $home_).id -eq $a1.id)
-    Check 'Antigravity restore keeps the user name' ((Read-AntigravityCred).user -eq 'antigravity')
-
-    Set-AgLive 'ME@example.com' 'rt-me-2'
-    [void](Save-AntigravityLive $home_)
-    Restore-AntigravityAccount $home_ $a2.id
-    Restore-AntigravityAccount $home_ $a1.id
-    Check 'newer Antigravity token kept, email case makes no duplicate' ((AgRefresh) -eq 'rt-me-2' -and @(Get-AntigravityAccounts $home_).Count -eq 2)
-
-    Save-AntigravityBackup $home_
-    Check 'Antigravity backup written' (@(Get-ChildItem "$home_\backups\antigravity" -File).Count -eq 1)
-
-    $missing = $false; try { Restore-AntigravityAccount $home_ 'nope' } catch { $missing = $true }
-    Check 'restoring a missing Antigravity account fails safely' ($missing -and (AgRefresh) -eq 'rt-me-2')
-
-    Check 'Claude data untouched by Antigravity steps' ((Live).tok -eq 'TOKV2-A-refreshed')
 } finally {
-    if ($env:ANTIGRAVITY_CRED_TARGET -like 'cas-test:*') { try { [void][AgCred]::Delete($env:ANTIGRAVITY_CRED_TARGET) } catch {} }
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
