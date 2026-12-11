@@ -333,3 +333,305 @@ function Get-ChatGptDesktopExe {
     if ($pkg) { $exe = Join-Path $pkg.InstallLocation 'app\ChatGPT.exe'; if (Test-Path -LiteralPath $exe) { return $exe } }
     return $null
 }
+
+# =====================================================================
+# Antigravity (Google's Gemini coding app, the "Antigravity" app only;
+# the separate "Antigravity IDE" app is never touched).
+# Its sign-in is a few rows in a VS Code style settings database:
+# %APPDATA%\Antigravity\User\globalStorage\state.vscdb, table ItemTable.
+# =====================================================================
+
+$script:AgAuthKeys = @(
+    'antigravityAuthStatus',
+    'antigravityUnifiedStateSync.oauthToken',
+    'antigravityUnifiedStateSync.userStatus',
+    'antigravityUnifiedStateSync.modelCredits',
+    'antigravityUnifiedStateSync.enterprisePreferences',
+    'antigravity.profileUrl'
+)
+$script:AgRequiredKeys = @('antigravityAuthStatus', 'antigravityUnifiedStateSync.oauthToken')
+
+if (-not ('AgSqlite' -as [type])) {
+    # A tiny wrapper around Windows' built-in SQLite (winsqlite3.dll), so nothing extra has to be installed.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public class AgItem {
+    public string Key;
+    public bool IsText;
+    public byte[] Data;
+}
+
+public static class AgSqlite {
+    const string L = "winsqlite3.dll";
+    const CallingConvention C = CallingConvention.StdCall;
+    [DllImport(L, CallingConvention = C)] static extern int sqlite3_open_v2(byte[] file, out IntPtr db, int flags, IntPtr vfs);
+    [DllImport(L, CallingConvention = C)] static extern int sqlite3_close_v2(IntPtr db);
+    [DllImport(L, CallingConvention = C)] static extern int sqlite3_busy_timeout(IntPtr db, int ms);
+    [DllImport(L, CallingConvention = C)] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int n, out IntPtr stmt, IntPtr tail);
+    [DllImport(L, CallingConvention = C)] static extern int sqlite3_step(IntPtr stmt);
+    [DllImport(L, CallingConvention = C)] static extern int sqlite3_finalize(IntPtr stmt);
+    [DllImport(L, CallingConvention = C)] static extern int sqlite3_bind_text(IntPtr stmt, int i, byte[] v, int n, IntPtr destructor);
+    [DllImport(L, CallingConvention = C)] static extern int sqlite3_bind_blob(IntPtr stmt, int i, byte[] v, int n, IntPtr destructor);
+    [DllImport(L, CallingConvention = C)] static extern int sqlite3_column_type(IntPtr stmt, int i);
+    [DllImport(L, CallingConvention = C)] static extern IntPtr sqlite3_column_blob(IntPtr stmt, int i);
+    [DllImport(L, CallingConvention = C)] static extern int sqlite3_column_bytes(IntPtr stmt, int i);
+    [DllImport(L, CallingConvention = C)] static extern IntPtr sqlite3_errmsg(IntPtr db);
+
+    const int ROW = 100, DONE = 101;
+    static readonly IntPtr TRANSIENT = new IntPtr(-1);
+
+    static byte[] Z(string s) { return Encoding.UTF8.GetBytes(s + "\0"); }
+
+    static IntPtr Open(string path, int flags) {
+        IntPtr db;
+        int rc = sqlite3_open_v2(Z(path), out db, flags, IntPtr.Zero);
+        if (rc != 0) { string m = Err(db); sqlite3_close_v2(db); throw new Exception("Could not open " + path + ": " + m); }
+        sqlite3_busy_timeout(db, 5000);
+        return db;
+    }
+
+    static string Err(IntPtr db) { return db == IntPtr.Zero ? "out of memory" : Marshal.PtrToStringAnsi(sqlite3_errmsg(db)); }
+
+    static IntPtr Prep(IntPtr db, string sql) {
+        IntPtr st;
+        byte[] b = Z(sql);
+        if (sqlite3_prepare_v2(db, b, b.Length, out st, IntPtr.Zero) != 0) throw new Exception(Err(db));
+        return st;
+    }
+
+    static void Run(IntPtr db, string sql) {
+        IntPtr st = Prep(db, sql);
+        try { int rc = sqlite3_step(st); if (rc != DONE && rc != ROW) throw new Exception(Err(db)); }
+        finally { sqlite3_finalize(st); }
+    }
+
+    public static AgItem[] Read(string path, string[] keys) {
+        var list = new List<AgItem>();
+        IntPtr db = Open(path, 1); // read only
+        try {
+            IntPtr st = Prep(db, "SELECT value FROM ItemTable WHERE key = ?");
+            try {
+                foreach (string k in keys) {
+                    byte[] kb = Encoding.UTF8.GetBytes(k);
+                    sqlite3_bind_text(st, 1, kb, kb.Length, TRANSIENT);
+                    int rc = sqlite3_step(st);
+                    if (rc == ROW) {
+                        int type = sqlite3_column_type(st, 0);
+                        IntPtr p = sqlite3_column_blob(st, 0);
+                        int n = sqlite3_column_bytes(st, 0);
+                        byte[] data = new byte[n];
+                        if (n > 0) Marshal.Copy(p, data, 0, n);
+                        list.Add(new AgItem { Key = k, IsText = (type != 4), Data = data });
+                    } else if (rc != DONE) throw new Exception(Err(db));
+                    sqlite3_reset(st);
+                }
+            } finally { sqlite3_finalize(st); }
+        } finally { sqlite3_close_v2(db); }
+        return list.ToArray();
+    }
+
+    [DllImport(L, CallingConvention = C)] static extern int sqlite3_reset(IntPtr stmt);
+
+    // Writes (or replaces) the given rows and deletes the listed keys, all in one transaction.
+    public static void Write(string path, AgItem[] items, string[] deleteKeys) {
+        IntPtr db = Open(path, 2); // read/write, never creates a file
+        try {
+            Run(db, "BEGIN IMMEDIATE");
+            try {
+                IntPtr del = Prep(db, "DELETE FROM ItemTable WHERE key = ?");
+                try {
+                    foreach (string k in deleteKeys) {
+                        byte[] kb = Encoding.UTF8.GetBytes(k);
+                        sqlite3_bind_text(del, 1, kb, kb.Length, TRANSIENT);
+                        if (sqlite3_step(del) != DONE) throw new Exception(Err(db));
+                        sqlite3_reset(del);
+                    }
+                } finally { sqlite3_finalize(del); }
+                IntPtr ins = Prep(db, "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)");
+                try {
+                    foreach (AgItem it in items) {
+                        byte[] kb = Encoding.UTF8.GetBytes(it.Key);
+                        sqlite3_bind_text(ins, 1, kb, kb.Length, TRANSIENT);
+                        byte[] v = (it.Data != null && it.Data.Length > 0) ? it.Data : new byte[] { 0 };
+                        int n = (it.Data == null) ? 0 : it.Data.Length;
+                        if (it.IsText) sqlite3_bind_text(ins, 2, v, n, TRANSIENT);
+                        else sqlite3_bind_blob(ins, 2, v, n, TRANSIENT);
+                        if (sqlite3_step(ins) != DONE) throw new Exception(Err(db));
+                        sqlite3_reset(ins);
+                    }
+                } finally { sqlite3_finalize(ins); }
+                Run(db, "COMMIT");
+            } catch { try { Run(db, "ROLLBACK"); } catch { } throw; }
+        } finally { sqlite3_close_v2(db); }
+    }
+
+    // Used by the tests to build a fake database.
+    public static void Exec(string path, string sql) {
+        IntPtr db = Open(path, 6); // read/write/create
+        try { Run(db, sql); } finally { sqlite3_close_v2(db); }
+    }
+}
+'@
+}
+
+function Get-AntigravityDataDir {
+    if ($env:ANTIGRAVITY_DATA) { return $env:ANTIGRAVITY_DATA }
+    return (Join-Path $env:APPDATA 'Antigravity')
+}
+
+function Get-AntigravityDb([string]$AgData) { Join-Path $AgData 'User\globalStorage\state.vscdb' }
+
+function Get-AntigravityIdentity([string]$AgData) {
+    # Who is signed in, read from the antigravityAuthStatus row. Returns $null if nobody is.
+    $db = Get-AntigravityDb $AgData
+    if (-not (Test-Path -LiteralPath $db)) { return $null }
+    $rows = @([AgSqlite]::Read($db, [string[]]$script:AgRequiredKeys))
+    if ($rows.Count -lt $script:AgRequiredKeys.Count) { return $null }
+    $status = $rows | Where-Object { $_.Key -eq 'antigravityAuthStatus' }
+    try { $j = (New-JsonSerializer).DeserializeObject([System.Text.Encoding]::UTF8.GetString($status.Data)) } catch { return $null }
+    if (-not $j -or -not $j['email']) { return $null }
+    $email = ([string]$j['email']).Trim()
+    return [pscustomobject]@{ key = $email.ToLowerInvariant(); label = $email }
+}
+
+function Get-AntigravityAccounts([string]$Home_) {
+    $list = Read-JsonFile (Join-Path $Home_ 'antigravity-accounts.json')
+    $out = @()
+    if ($list) { foreach ($a in $list) { $out += [pscustomobject]@{ id = $a['id']; name = $a['name']; key = $a['key'] } } }
+    return $out
+}
+
+function Set-AntigravityAccounts([string]$Home_, $Accounts) {
+    $arr = New-Object System.Collections.ArrayList
+    foreach ($a in $Accounts) { [void]$arr.Add(@{ id = $a.id; name = $a.name; key = $a.key }) }
+    New-Item -ItemType Directory -Path $Home_ -Force | Out-Null
+    Write-JsonFile (Join-Path $Home_ 'antigravity-accounts.json') $arr
+}
+
+function Get-AntigravitySnapFile([string]$Home_, [string]$Id) { Join-Path (Join-Path (Join-Path $Home_ 'antigravity') $Id) 'signin.json' }
+
+function Get-ActiveAntigravityAccount([string]$AgData, [string]$Home_) {
+    $who = Get-AntigravityIdentity $AgData
+    if (-not $who) { return $null }
+    Get-AntigravityAccounts $Home_ | Where-Object { $_.key -eq $who.key } | Select-Object -First 1
+}
+
+function Export-AntigravitySignIn([string]$AgData, [string]$File) {
+    # Copies the sign-in rows into a JSON file. Reading is safe while Antigravity runs.
+    $rows = @([AgSqlite]::Read((Get-AntigravityDb $AgData), [string[]]$script:AgAuthKeys))
+    $items = @{}
+    foreach ($r in $rows) { $items[$r.Key] = @{ text = [bool]$r.IsText; b64 = [Convert]::ToBase64String($r.Data) } }
+    foreach ($k in $script:AgRequiredKeys) { if (-not $items.ContainsKey($k)) { throw "Antigravity is not signed in (missing $k)." } }
+    New-Item -ItemType Directory -Path (Split-Path $File -Parent) -Force | Out-Null
+    Write-JsonFile "$File.new" @{ version = 1; items = $items }
+    Move-Item -LiteralPath "$File.new" -Destination $File -Force
+}
+
+function Save-AntigravityLive([string]$AgData, [string]$Home_) {
+    # Saves the signed-in Antigravity account (adds it, or refreshes its saved copy).
+    $who = Get-AntigravityIdentity $AgData
+    if (-not $who) { return $null }
+    $accounts = @(Get-AntigravityAccounts $Home_)
+    $acct = $accounts | Where-Object { $_.key -eq $who.key } | Select-Object -First 1
+    if (-not $acct) {
+        $acct = [pscustomobject]@{ id = [guid]::NewGuid().ToString('N').Substring(0, 12); name = $who.label; key = $who.key }
+        $accounts += $acct
+    }
+    Export-AntigravitySignIn $AgData (Get-AntigravitySnapFile $Home_ $acct.id)
+    Set-AntigravityAccounts $Home_ $accounts
+    return $acct
+}
+
+function Restore-AntigravityAccount([string]$AgData, [string]$Home_, [string]$Id) {
+    # Antigravity must be closed: it keeps these rows in memory and writes them back when it exits.
+    $src = Get-AntigravitySnapFile $Home_ $Id
+    $snap = Read-JsonFile $src
+    if (-not $snap -or -not $snap['items']) { throw "Saved Antigravity sign-in is missing: $src" }
+    $items = New-Object System.Collections.Generic.List[AgItem]
+    foreach ($k in $snap['items'].Keys) {
+        if ($script:AgAuthKeys -notcontains $k) { continue }
+        $it = New-Object AgItem
+        $it.Key = $k; $it.IsText = [bool]$snap['items'][$k]['text']; $it.Data = [Convert]::FromBase64String([string]$snap['items'][$k]['b64'])
+        $items.Add($it)
+    }
+    $stale = @($script:AgAuthKeys | Where-Object { -not $snap['items'].ContainsKey($_) })
+    [AgSqlite]::Write((Get-AntigravityDb $AgData), $items.ToArray(), [string[]]$stale)
+}
+
+function Clear-AntigravityAuth([string]$AgData) {
+    $db = Get-AntigravityDb $AgData
+    if (Test-Path -LiteralPath $db) { [AgSqlite]::Write($db, [AgItem[]]@(), [string[]]$script:AgAuthKeys) }
+}
+
+function Save-AntigravityBackup([string]$AgData, [string]$Home_) {
+    # A copy of the whole settings database before anything is changed. Keeps the last 5.
+    $db = Get-AntigravityDb $AgData
+    if (-not (Test-Path -LiteralPath $db)) { return }
+    $root = Join-Path $Home_ 'backups\antigravity'
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    Copy-Item -LiteralPath $db -Destination (Join-Path $root ("state-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.vscdb'))
+    Get-ChildItem -LiteralPath $root -File | Sort-Object Name -Descending | Select-Object -Skip 5 | Remove-Item -Force
+}
+
+function Get-AntigravityInstallDir { Join-Path $env:LOCALAPPDATA 'Programs\Antigravity' }
+
+function Get-AntigravityExe {
+    $exe = Join-Path (Get-AntigravityInstallDir) 'Antigravity.exe'
+    if (Test-Path -LiteralPath $exe) { return $exe }
+    return $null
+}
+
+function Test-AntigravityInstalled([string]$AgData) {
+    return ([bool](Get-AntigravityExe) -and (Test-Path -LiteralPath (Get-AntigravityDb $AgData)))
+}
+
+function Get-AntigravityProcesses {
+    # Everything running from the Antigravity install folder (the app and its language server).
+    # "Antigravity IDE" lives in a different folder, so it never matches.
+    $dir = (Get-AntigravityInstallDir) + '\'
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) }
+}
+
+function Stop-Antigravity([string]$AgData, [int]$TimeoutSec = 30) {
+    # Closes every Antigravity window the normal way, so it saves its state and unsaved files.
+    # Returns $false if a window is still open after the timeout (for example a "save changes?" prompt).
+    # It never force-closes a window.
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $asked = New-Object 'System.Collections.Generic.HashSet[long]'
+    $noWindowSince = $null
+    while ($procs = @(Get-AntigravityProcesses)) {
+        $withWindow = @($procs | Where-Object { $_.Refresh(); $_.MainWindowHandle -ne [IntPtr]::Zero })
+        if ($withWindow.Count) {
+            $noWindowSince = $null
+            if ((Get-Date) -gt $deadline) { return $false }
+            foreach ($p in $withWindow) {
+                # Ask each window once. Asking again could press Cancel on a save prompt.
+                if ($asked.Add($p.MainWindowHandle.ToInt64())) { try { [void]$p.CloseMainWindow() } catch {} }
+            }
+        } else {
+            if (-not $noWindowSince) { $noWindowSince = Get-Date }
+            elseif (((Get-Date) - $noWindowSince).TotalSeconds -gt 10) {
+                # All windows are gone; what is left is background helpers.
+                $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    $db = Get-AntigravityDb $AgData
+    $until = (Get-Date).AddSeconds(10)
+    while ((Test-Path -LiteralPath $db) -and (Get-Date) -lt $until) {
+        try { $fs = [System.IO.File]::Open($db, 'Open', 'ReadWrite', 'None'); $fs.Close(); break }
+        catch { Start-Sleep -Milliseconds 300 }
+    }
+    return $true
+}
+
+function Start-Antigravity {
+    $exe = Get-AntigravityExe
+    if (-not $exe) { throw 'Could not find Antigravity to start it.' }
+    Start-Process -FilePath $exe
+}
