@@ -103,13 +103,13 @@ The ChatGPT desktop app keeps its whole sign-in in one file, `%USERPROFILE%\.cod
 
 The Codex CLI uses the same `auth.json`, so switching ChatGPT also switches the account the Codex CLI uses. If you run the Codex CLI in a terminal, close it before you switch, or it may write its own sign-in back over the new one.
 
-Antigravity is built on VS Code and keeps its sign-in in VS Code's settings database, `%APPDATA%\Antigravity\User\globalStorage\state.vscdb`. The sign-in is six rows in that database: the Google OAuth token, the account status, model credits, enterprise preferences and the profile picture link. To switch, the switcher closes Antigravity, saves those rows for the current account, writes the chosen account's rows in their place and starts Antigravity again. Your projects, conversations, extensions and settings stay as they are. The switcher reads the database with the SQLite library that comes with Windows, so it needs nothing extra.
+Antigravity keeps its sign-in in Windows Credential Manager, in an entry named `gemini:antigravity`. Antigravity's language server writes it, and it holds the Google OAuth token and the account's email. To switch, the switcher closes Antigravity and its language server, saves the current entry, writes the chosen account's saved entry in its place and starts Antigravity again. It reads the email from the entry to name the account. Your projects, conversations, extensions and settings stay as they are.
 
 ## Privacy and safety
 
 - The switcher doesn't connect to the internet. The only exception is **About**, which opens this page in your browser.
-- Saved accounts stay on your computer, in `%LOCALAPPDATA%\ClaudeAccountSwitcher`, inside your Windows user profile. The switcher copies Claude's files as they are and doesn't read or decrypt the tokens in them.
-- Before every switch it keeps a backup of the current sign-in. For Antigravity it copies the whole settings database. The last five backups per app are in `%LOCALAPPDATA%\ClaudeAccountSwitcher\backups`.
+- Saved accounts stay on your computer, in `%LOCALAPPDATA%\ClaudeAccountSwitcher`, inside your Windows user profile. The switcher copies Claude's files as they are and doesn't read or decrypt the tokens in them. Saved Antigravity sign-ins are encrypted for your Windows account with DPAPI, the same protection Credential Manager uses.
+- Before every switch it keeps a backup of the current sign-in. The last five backups per app are in `%LOCALAPPDATA%\ClaudeAccountSwitcher\backups`.
 - It closes only the app you're switching: the Claude desktop app, the ChatGPT desktop app with the helper programs it started from its own folder, or Antigravity with its language server. It never closes the Claude Code CLI, a Codex CLI you installed yourself, Antigravity IDE or other programs. It never force-closes an Antigravity window.
 - Anyone who can read files in your Windows user profile could copy the saved sign-ins. That's the same exposure Claude's own sign-in files have.
 
@@ -194,7 +194,7 @@ Run the tests with:
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-Core.ps1
 ```
 
-The tests use fake Claude, ChatGPT and Antigravity folders in your temp directory and never touch your real data. To run the tray icon against test data, set `CLAUDE_SWITCHER_DATA` to a fake Claude folder, `CODEX_HOME` to a fake ChatGPT folder, `ANTIGRAVITY_DATA` to a fake Antigravity folder and `CLAUDE_SWITCHER_HOME` to a scratch folder before starting `ClaudeAccountSwitcher.ps1`.
+The tests use fake Claude and ChatGPT folders in your temp directory and a throwaway Credential Manager entry for Antigravity, which they delete at the end. They never touch your real data. To run the tray icon against test data, set `CLAUDE_SWITCHER_DATA` to a fake Claude folder, `CODEX_HOME` to a fake ChatGPT folder, `ANTIGRAVITY_CRED_TARGET` to a throwaway Credential Manager entry name and `CLAUDE_SWITCHER_HOME` to a scratch folder before starting `ClaudeAccountSwitcher.ps1`.
 
 Pull requests are welcome. Please run the tests first.
 

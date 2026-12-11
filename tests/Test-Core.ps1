@@ -137,65 +137,57 @@ try {
 
     Check 'Claude data untouched by ChatGPT steps' ((Live).tok -eq 'TOKV2-A-refreshed')
     # ---------- Antigravity ----------
-    $ag = Join-Path $root 'Antigravity'
-    New-Item -ItemType Directory "$ag\User\globalStorage" -Force | Out-Null
-    $agDb = Get-AntigravityDb $ag
-    [AgSqlite]::Exec($agDb, 'CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)')
-    function New-AgItem($key, $value, [bool]$text = $true) {
-        $it = New-Object AgItem; $it.Key = $key; $it.IsText = $text; $it.Data = [Text.Encoding]::UTF8.GetBytes($value); $it
+    # A throwaway Credential Manager entry, so the real "gemini:antigravity" is never touched.
+    $env:ANTIGRAVITY_CRED_TARGET = 'cas-test:' + [guid]::NewGuid().ToString('N')
+    function Set-AgLive($email, $refresh) {
+        $json = (New-JsonSerializer).Serialize(@{ token = @{ access_token = "ya29.fake-$refresh"; token_type = 'Bearer'; refresh_token = $refresh; expiry = 'later'; expires_in = 3599 }; auth_method = 'consumer'; id_token_email = $email; writer_id = 'test' })
+        [AgCred]::Write($env:ANTIGRAVITY_CRED_TARGET, 'antigravity', [Text.Encoding]::UTF8.GetBytes($json))
     }
-    function Set-AgLive($email, $tag, [switch]$NoPicture) {
-        $rows = @(
-            (New-AgItem 'antigravityAuthStatus' ((New-JsonSerializer).Serialize(@{ name = "Name $tag"; email = $email; apiKey = "ya29.fake-$tag" }))),
-            (New-AgItem 'antigravityUnifiedStateSync.oauthToken' "oauth-$tag"),
-            (New-AgItem 'antigravityUnifiedStateSync.userStatus' "status-$tag" $false))
-        if (-not $NoPicture) { $rows += New-AgItem 'antigravity.profileUrl' "pic-$tag" }
-        [AgSqlite]::Write($agDb, [AgItem[]]$rows, [string[]]@('antigravity.profileUrl'))
-    }
-    function AgRow($key) {
-        $r = @([AgSqlite]::Read($agDb, [string[]]@($key)))
-        if ($r.Count) { [Text.Encoding]::UTF8.GetString($r[0].Data) } else { $null }
+    function AgRefresh {
+        $c = Read-AntigravityCred
+        if (-not $c) { return $null }
+        (New-JsonSerializer).DeserializeObject([Text.Encoding]::UTF8.GetString($c.secret))['token']['refresh_token']
     }
 
-    Check 'Antigravity: nobody signed in on an empty database' (-not (Get-AntigravityIdentity $ag))
-    [AgSqlite]::Write($agDb, [AgItem[]]@((New-AgItem 'workbench.theme' 'dark'), (New-AgItem 'chat.notes' ('caf' + [char]0xE9))), [string[]]@())
+    Check 'Antigravity: nobody signed in without a credential' (-not (Get-AntigravityIdentity))
 
-    Set-AgLive 'me@example.com' 'A'
-    $who = Get-AntigravityIdentity $ag
-    Check 'Antigravity identity read from auth status' ($who.label -eq 'me@example.com')
+    Set-AgLive 'me@example.com' 'rt-me-1'
+    Check 'Antigravity identity read from the credential' ((Get-AntigravityIdentity).label -eq 'me@example.com')
 
-    $a1 = Save-AntigravityLive $ag $home_
+    $a1 = Save-AntigravityLive $home_
     Check 'Antigravity save names the account by email' ($a1.name -eq 'me@example.com' -and @(Get-AntigravityAccounts $home_).Count -eq 1)
-    Check 'Antigravity active account detected' ((Get-ActiveAntigravityAccount $ag $home_).id -eq $a1.id)
+    Check 'Antigravity active account detected' ((Get-ActiveAntigravityAccount $home_).id -eq $a1.id)
+    $raw = [IO.File]::ReadAllBytes((Get-AntigravitySnapFile $home_ $a1.id))
+    Check 'Antigravity saved copy is encrypted' (-not ([Text.Encoding]::UTF8.GetString($raw)).Contains('rt-me-1'))
 
-    Clear-AntigravityAuth $ag
-    Check 'Antigravity clear signs out and keeps other settings' (-not (Get-AntigravityIdentity $ag) -and -not (AgRow 'antigravityUnifiedStateSync.oauthToken') -and (AgRow 'workbench.theme') -eq 'dark')
+    Clear-AntigravityAuth
+    Check 'Antigravity clear signs out' (-not (Read-AntigravityCred) -and -not (Get-AntigravityIdentity))
+    Clear-AntigravityAuth
+    Check 'Antigravity clear twice is harmless' (-not (Read-AntigravityCred))
 
-    Set-AgLive 'work@example.com' 'B' -NoPicture
-    $a2 = Save-AntigravityLive $ag $home_
+    Set-AgLive 'work@example.com' 'rt-work-1'
+    $a2 = Save-AntigravityLive $home_
     Check 'second Antigravity account added' (@(Get-AntigravityAccounts $home_).Count -eq 2 -and $a2.id -ne $a1.id)
 
-    Restore-AntigravityAccount $ag $home_ $a1.id
-    Check 'Antigravity restore brings back account 1' ((AgRow 'antigravityUnifiedStateSync.oauthToken') -eq 'oauth-A' -and (AgRow 'antigravity.profileUrl') -eq 'pic-A' -and (Get-ActiveAntigravityAccount $ag $home_).id -eq $a1.id)
-    $st = @([AgSqlite]::Read($agDb, [string[]]@('antigravityUnifiedStateSync.userStatus')))[0]
-    Check 'Antigravity keeps the stored value type' (-not $st.IsText -and [Text.Encoding]::UTF8.GetString($st.Data) -eq 'status-A')
+    Restore-AntigravityAccount $home_ $a1.id
+    Check 'Antigravity restore brings back account 1' ((AgRefresh) -eq 'rt-me-1' -and (Get-ActiveAntigravityAccount $home_).id -eq $a1.id)
+    Check 'Antigravity restore keeps the user name' ((Read-AntigravityCred).user -eq 'antigravity')
 
-    Restore-AntigravityAccount $ag $home_ $a2.id
-    Check 'Antigravity restore removes the other account''s leftovers' ((AgRow 'antigravityUnifiedStateSync.oauthToken') -eq 'oauth-B' -and -not (AgRow 'antigravity.profileUrl'))
-    Check 'Antigravity non-sign-in settings untouched' ((AgRow 'workbench.theme') -eq 'dark' -and (AgRow 'chat.notes') -eq ('caf' + [char]0xE9))
+    Set-AgLive 'ME@example.com' 'rt-me-2'
+    [void](Save-AntigravityLive $home_)
+    Restore-AntigravityAccount $home_ $a2.id
+    Restore-AntigravityAccount $home_ $a1.id
+    Check 'newer Antigravity token kept, email case makes no duplicate' ((AgRefresh) -eq 'rt-me-2' -and @(Get-AntigravityAccounts $home_).Count -eq 2)
 
-    Set-AgLive 'ME@example.com' 'A2'
-    [void](Save-AntigravityLive $ag $home_)
-    Check 'Antigravity email case does not make a duplicate' (@(Get-AntigravityAccounts $home_).Count -eq 2)
-
-    Save-AntigravityBackup $ag $home_
+    Save-AntigravityBackup $home_
     Check 'Antigravity backup written' (@(Get-ChildItem "$home_\backups\antigravity" -File).Count -eq 1)
 
-    $missing = $false; try { Restore-AntigravityAccount $ag $home_ 'nope' } catch { $missing = $true }
-    Check 'restoring a missing Antigravity account fails safely' ($missing -and (AgRow 'antigravityUnifiedStateSync.oauthToken') -eq 'oauth-A2')
+    $missing = $false; try { Restore-AntigravityAccount $home_ 'nope' } catch { $missing = $true }
+    Check 'restoring a missing Antigravity account fails safely' ($missing -and (AgRefresh) -eq 'rt-me-2')
 
     Check 'Claude data untouched by Antigravity steps' ((Live).tok -eq 'TOKV2-A-refreshed')
 } finally {
+    if ($env:ANTIGRAVITY_CRED_TARGET -like 'cas-test:*') { try { [void][AgCred]::Delete($env:ANTIGRAVITY_CRED_TARGET) } catch {} }
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
